@@ -91,6 +91,27 @@ class CiscoParserTests(unittest.TestCase):
         self.assertEqual(outcome.event.radio, "Dot11Radio0")
         self.assertEqual(outcome.event.reason_code, "key_mgmt:Open")
 
+    def test_mobility_express_reassoc_is_normalized(self) -> None:
+        record = RawSyslogRecord(
+            id=68,
+            received_at=utc_now(),
+            sender_ip="198.51.100.20",
+            raw_message=(
+                "<6>19803: AP:00f6.6353.1418: *Jun 17 13:20:04.039: "
+                "%DOT11-6-ASSOC: Interface Dot11Radio0, Station   5014.79cd.ef0b "
+                "Reassociated KEY_MGMT[WPAv2 PSK]"
+            ),
+            vendor_guess="cisco",
+            parse_status="received",
+        )
+        outcome = self.parser.parse(record)
+        self.assertEqual(outcome.status.value, "parsed")
+        assert outcome.event is not None
+        self.assertEqual(outcome.event.event_type, EventType.CLIENT_ASSOCIATED.value)
+        self.assertEqual(outcome.event.ap_mac, "00:f6:63:53:14:18")
+        self.assertEqual(outcome.event.client_mac, "50:14:79:cd:ef:0b")
+        self.assertEqual(outcome.event.reason_code, "key_mgmt:WPAv2 PSK")
+
     def test_mobility_express_eapol_retrans_is_auth_failure(self) -> None:
         record = RawSyslogRecord(
             id=5,
@@ -134,6 +155,27 @@ class CiscoParserTests(unittest.TestCase):
         self.assertEqual(outcome.event.reason_code, "invalid_replay_counter")
         self.assertEqual(outcome.event.severity, "error")
 
+    def test_log_q_ind_invalid_replay_counter_is_auth_failure(self) -> None:
+        record = RawSyslogRecord(
+            id=69,
+            received_at=utc_now(),
+            sender_ip="198.51.100.28",
+            raw_message=(
+                "<131>Cisco-00f8.2c26.6580: *apfMsConnTask_0: Jul 16 17:51:40.764: "
+                "%LOG-3-Q_IND: 1x_eapkey.c:458 Invalid replay counter from client "
+                "b0:95:75:f5:19:a2 - got 00 00 00 00 00 00 00 00, expected "
+                "00 00 00 00 00 00 00 01"
+            ),
+            vendor_guess="cisco",
+            parse_status="received",
+        )
+        outcome = self.parser.parse(record)
+        self.assertEqual(outcome.status.value, "parsed")
+        assert outcome.event is not None
+        self.assertEqual(outcome.event.event_type, EventType.AUTH_FAILURE.value)
+        self.assertEqual(outcome.event.client_mac, "b0:95:75:f5:19:a2")
+        self.assertEqual(outcome.event.reason_code, "invalid_replay_counter")
+
     def test_mobility_express_dot1x_failures_are_auth_failures(self) -> None:
         cases = (
             (
@@ -167,6 +209,22 @@ class CiscoParserTests(unittest.TestCase):
                     "%DOT11-4-CCMP_REPLAY: Client d4:e2:cb:11:22:33 had 1 AES-CCMP TSC replays"
                 ),
                 "ccmp_replay",
+            ),
+            (
+                (
+                    "<131>Cisco-00f8.2c26.6580: *dot1xMsgTask: Jul 08 06:16:36.294: "
+                    "%DOT1X-3-WPA_SEND_STATE_ERR: 1x_kxsm.c:1742 Unable to send EAPOL-key "
+                    "msg - invalid WPA state (2) - client d8:0d:17:ef:c5:93"
+                ),
+                "invalid_wpa_send_state",
+            ),
+            (
+                (
+                    "<131>Cisco-00f8.2c26.6580: *Dot1x_NW_MsgTask_0: Jun 29 17:54:03.096: "
+                    "%DOT1X-3-PSK_CONFIG_ERR: 1x_ptsm.c:766 Client d8:0d:17:ef:c5:93 "
+                    "may be using an incorrect PSK"
+                ),
+                "incorrect_psk",
             ),
         )
         for raw_message, reason_code in cases:
@@ -275,6 +333,54 @@ class CiscoParserTests(unittest.TestCase):
                 self.assertEqual(outcome.event.reason_code, reason_code)
                 self.assertEqual(outcome.event.severity, "critical")
 
+    def test_capwap_message_timeout_is_ap_down_but_normal_termination_is_noise(self) -> None:
+        timeout_record = RawSyslogRecord(
+            id=70,
+            received_at=utc_now(),
+            sender_ip="198.51.100.34",
+            raw_message=(
+                "<131>Cisco-00f8.2c26.6580: *spamApTask0: Jun 17 22:25:17.187: "
+                "%CAPWAP-3-DTLS_CLOSED_ERR: capwap_ac_sm.c:7521 00:f8:2c:27:f3:80: "
+                "DTLS connection closed forAP 192:168:100:14 (5256), Controller: "
+                "192:168:100:200 (5246) AP Message Timeout"
+            ),
+            vendor_guess="cisco",
+            parse_status="received",
+        )
+        timeout_outcome = self.parser.parse(timeout_record)
+        self.assertEqual(timeout_outcome.status.value, "parsed")
+        assert timeout_outcome.event is not None
+        self.assertEqual(timeout_outcome.event.event_type, EventType.AP_DOWN.value)
+        self.assertEqual(timeout_outcome.event.ap_mac, "00:f8:2c:27:f3:80")
+        self.assertEqual(
+            timeout_outcome.event.reason_code,
+            "capwap_dtls_closed:ap_message_timeout",
+        )
+
+        normal_record = RawSyslogRecord(
+            id=71,
+            received_at=utc_now(),
+            sender_ip="198.51.100.34",
+            raw_message=(
+                "<131>Cisco-00f8.2c26.6580: *spamApTask0: Jun 17 22:25:17.187: "
+                "%CAPWAP-3-DTLS_CLOSED_ERR: capwap_ac_sm.c:7521 00:81:c4:f6:42:10: "
+                "DTLS connection closed forAP 192:168:100:203 (61761), Controller: "
+                "192:168:100:200 (5246) Normal Termination"
+            ),
+            vendor_guess="cisco",
+            parse_status="received",
+        )
+        normal_outcome = self.parser.parse(normal_record)
+        self.assertEqual(normal_outcome.status.value, "unknown_event")
+        assert normal_outcome.event is not None
+        self.assertEqual(normal_outcome.event.event_type, EventType.UNKNOWN_WIFI_EVENT.value)
+        self.assertEqual(normal_outcome.event.ap_mac, "00:81:c4:f6:42:10")
+        self.assertEqual(
+            normal_outcome.event.reason_code,
+            "noise:capwap_dtls_normal_termination",
+        )
+        self.assertEqual(normal_outcome.event.severity, "debug")
+
     def test_osapi_events_are_tagged_as_noise_unknowns(self) -> None:
         record = RawSyslogRecord(
             id=6,
@@ -377,6 +483,30 @@ class CiscoParserTests(unittest.TestCase):
                 ),
                 "noise:dtls_5_established_to_peer",
             ),
+            (
+                (
+                    "<5>48: AP:00f8.2c26.6580: *Jun 17 13:27:45.000: "
+                    "%CAPWAP-5-DTLSREQSEND: DTLS connection request sent peer_ip: "
+                    "192.168.100.200 peer_port: 5246"
+                ),
+                "noise:capwap_5_dtlsreqsend",
+            ),
+            (
+                (
+                    "<131>Cisco-00f8.2c26.6580: *emWeb: Jun 17 22:18:00.714: "
+                    "%HREAP-3-HREAP_XML_FILE_SIZE: hreap_cfg.c:509 Hreap XML file size "
+                    "is: 9757 bytes."
+                ),
+                "noise:hreap_3_hreap_xml_file_size",
+            ),
+            (
+                (
+                    "<134>Cisco-00f8.2c26.6580: *nmspTxServerTask: Jun 17 22:22:36.853: "
+                    "%NMSP-6-NMSP_CONNECTION_START: locp_https_conn.c:2174 NMSP Init. "
+                    "Received CMX service Config Init Request"
+                ),
+                "noise:nmsp_6_nmsp_connection_start",
+            ),
         )
         for raw_message, reason_code in cases:
             with self.subTest(reason_code=reason_code):
@@ -396,6 +526,78 @@ class CiscoParserTests(unittest.TestCase):
                 self.assertEqual(outcome.event.ap_mac, "00:f8:2c:26:65:80")
                 self.assertEqual(outcome.event.reason_code, reason_code)
                 self.assertEqual(outcome.event.severity, "debug")
+
+    def test_benign_controller_messages_are_tagged_as_noise(self) -> None:
+        cases = (
+            (
+                (
+                    "<4>19792: AP:00f8.2c26.6580: *Jun 17 13:19:05.363: "
+                    "%EVT-4-WRN: Write of flash:/event.capwap done"
+                ),
+                "noise:evt_4_wrn",
+            ),
+            (
+                (
+                    "<4>65: AP:00f8.2c26.6580: *Jun 17 13:27:46.131: "
+                    "%LWAPP-4-CLIENTEVENTLOG: OfficeExtend Localssid saved in AP flash"
+                ),
+                "noise:lwapp_4_clienteventlog",
+            ),
+            (
+                (
+                    "<5>19794: AP:00f8.2c26.6580: *Jun 17 13:19:05.467: "
+                    "%DTLS-5-SEND_ALERT: Send FATAL : Close notify Alert to "
+                    "192.168.100.200:5246"
+                ),
+                "noise:dtls_5_send_alert",
+            ),
+        )
+        for raw_message, reason_code in cases:
+            with self.subTest(reason_code=reason_code):
+                record = RawSyslogRecord(
+                    id=78,
+                    received_at=utc_now(),
+                    sender_ip="198.51.100.26",
+                    raw_message=raw_message,
+                    vendor_guess="cisco",
+                    parse_status="received",
+                )
+                outcome = self.parser.parse(record)
+                self.assertEqual(outcome.status.value, "unknown_event")
+                assert outcome.event is not None
+                self.assertEqual(outcome.event.reason_code, reason_code)
+                self.assertEqual(outcome.event.severity, "debug")
+
+    def test_lwapp_client_mode_transitions_distinguish_recovery(self) -> None:
+        cases = (
+            (
+                "<3>19810: AP:00f8.2c26.6580: *Jun 17 13:18:31.191: "
+                "%LWAPP-3-CLIENTERRORLOG: Switching to Standalone mode",
+                "control_plane:lwapp_standalone_mode",
+                "error",
+            ),
+            (
+                "<3>19810: AP:00f8.2c26.6580: *Jun 17 13:18:31.191: "
+                "%LWAPP-3-CLIENTERRORLOG: Switching to Connected mode",
+                "noise:lwapp_connected_mode",
+                "debug",
+            ),
+        )
+        for raw_message, reason_code, severity in cases:
+            with self.subTest(reason_code=reason_code):
+                record = RawSyslogRecord(
+                    id=79,
+                    received_at=utc_now(),
+                    sender_ip="198.51.100.26",
+                    raw_message=raw_message,
+                    vendor_guess="cisco",
+                    parse_status="received",
+                )
+                outcome = self.parser.parse(record)
+                self.assertEqual(outcome.status.value, "unknown_event")
+                assert outcome.event is not None
+                self.assertEqual(outcome.event.reason_code, reason_code)
+                self.assertEqual(outcome.event.severity, severity)
 
     def test_wme_addts_issues_are_preserved_with_reason_codes(self) -> None:
         cases = (
@@ -486,6 +688,143 @@ class CiscoParserTests(unittest.TestCase):
                 self.assertEqual(outcome.event.reason_code, reason_code)
                 self.assertEqual(outcome.event.severity, severity)
 
+    def test_client_action_issues_have_reason_codes(self) -> None:
+        cases = (
+            (
+                (
+                    "<132>Cisco-00f8.2c26.6580: *apfMsConnTask_0: Jul 16 22:17:35.653: "
+                    "%APF-4-PROC_ACTION_FAILED: apf_80211k.c:825 Could not process "
+                    "802.11 Action. Received RM 11K Action frame through incorrect AP "
+                    "from mobile station. Mobile:F0:F0:A4:75:C0:90."
+                ),
+                "client_state:action_frame_incorrect_ap",
+            ),
+            (
+                (
+                    "<132>Cisco-00f8.2c26.6580: *apfMsConnTask_0: Jul 14 23:25:08.073: "
+                    "%LOG-4-Q_IND: apf_80211v.c:1867 Could not process 802.11 Action. "
+                    "Received 11v Action frame while not associated from mobile station. "
+                    "Mobile:E2:C9:FA:B6:FF:47."
+                ),
+                "client_state:action_frame_not_associated",
+            ),
+            (
+                (
+                    "<132>Cisco-00f8.2c26.6580: *apfMsConnTask_0: Jul 03 22:45:09.945: "
+                    "%APF-4-INVALID_ACTION_CATEGORY: apf_wme_utils.c:6744 Could not process "
+                    "802.11 Action. Received Action frame with invalid category field(not "
+                    "supported by controller) from client. Mobile:92:79:BE:DB:41:2D, "
+                    "Category:78."
+                ),
+                "client_state:invalid_action_category",
+            ),
+        )
+        for raw_message, reason_code in cases:
+            with self.subTest(reason_code=reason_code):
+                record = RawSyslogRecord(
+                    id=72,
+                    received_at=utc_now(),
+                    sender_ip="198.51.100.26",
+                    raw_message=raw_message,
+                    vendor_guess="cisco",
+                    parse_status="received",
+                )
+                outcome = self.parser.parse(record)
+                self.assertEqual(outcome.status.value, "unknown_event")
+                assert outcome.event is not None
+                self.assertEqual(outcome.event.event_type, EventType.UNKNOWN_WIFI_EVENT.value)
+                self.assertIsNotNone(outcome.event.client_mac)
+                self.assertEqual(outcome.event.reason_code, reason_code)
+                self.assertEqual(outcome.event.severity, "warning")
+
+    def test_lwapp_replay_and_client_bookkeeping_events_have_context(self) -> None:
+        replay_record = RawSyslogRecord(
+            id=73,
+            received_at=utc_now(),
+            sender_ip="198.51.100.26",
+            raw_message=(
+                "<131>Cisco-00f8.2c26.6580: *spamApTask0: Jul 15 02:09:00.507: "
+                "%LWAPP-3-REPLAY_ERR: spam_lrad.c:49392 The system has received replay "
+                "error on slot 0, WLAN ID 2, count 1 from AP 00:81:c4:f6:42:10"
+            ),
+            vendor_guess="cisco",
+            parse_status="received",
+        )
+        replay_outcome = self.parser.parse(replay_record)
+        self.assertEqual(replay_outcome.status.value, "unknown_event")
+        assert replay_outcome.event is not None
+        self.assertEqual(replay_outcome.event.ap_mac, "00:81:c4:f6:42:10")
+        self.assertEqual(replay_outcome.event.radio, "Slot0")
+        self.assertEqual(replay_outcome.event.reason_code, "control_plane:lwapp_replay_error")
+
+        arp_record = RawSyslogRecord(
+            id=74,
+            received_at=utc_now(),
+            sender_ip="198.51.100.26",
+            raw_message=(
+                "<132>Cisco-00f8.2c26.6580: *apfReceiveTask: Jul 15 07:47:42.513: "
+                "%DTL-4-ARPMAP_DEL_FAILED: dtl_arp.c:2176 00:31:92:cb:4e:01 "
+                "192.168.1.80 Unable to delete ARP mappingIP belongs to b4:b0:24:f4:71:cc"
+            ),
+            vendor_guess="cisco",
+            parse_status="received",
+        )
+        arp_outcome = self.parser.parse(arp_record)
+        self.assertEqual(arp_outcome.status.value, "unknown_event")
+        assert arp_outcome.event is not None
+        self.assertEqual(arp_outcome.event.client_mac, "00:31:92:cb:4e:01")
+        self.assertEqual(arp_outcome.event.client_ip, "192.168.1.80")
+        self.assertEqual(
+            arp_outcome.event.reason_code,
+            "client_state:arp_mapping_delete_conflict",
+        )
+
+    def test_username_and_sntp_events_have_stable_reason_codes(self) -> None:
+        cases = (
+            (
+                (
+                    "<134>Cisco-00f8.2c26.6580: *Dot1x_NW_MsgTask_0: Jun 19 14:40:24.418: "
+                    "%APF-6-USER_NAME_CREATED: apf_ms.c:9003 Username entry (x) with length "
+                    "(253) created for mobile d2:f2:40:35:3d:6d"
+                ),
+                "noise:apf_6_user_name_created",
+                "debug",
+            ),
+            (
+                (
+                    "<134>Cisco-00f8.2c26.6580: *apfReceiveTask: Jun 25 06:10:57.397: "
+                    "%APF-6-USER_DEL_FAILED: apf_ms.c:9059 Unable to delete username x for "
+                    "mobile f0:f0:a4:75:c0:90"
+                ),
+                "client_state:user_name_delete_failed",
+                "info",
+            ),
+            (
+                (
+                    "<135>Cisco-00f8.2c26.6580: *sntpReceiveTask: Jun 25 22:23:59.180: "
+                    "%SNTP-7-RECV_TIME_OUT: socket.c:484 Failed to receive data on the "
+                    "socket after 2 seconds."
+                ),
+                "control_plane:sntp_7_recv_time_out",
+                "debug",
+            ),
+        )
+        for raw_message, reason_code, severity in cases:
+            with self.subTest(reason_code=reason_code):
+                record = RawSyslogRecord(
+                    id=75,
+                    received_at=utc_now(),
+                    sender_ip="198.51.100.26",
+                    raw_message=raw_message,
+                    vendor_guess="cisco",
+                    parse_status="received",
+                )
+                outcome = self.parser.parse(record)
+                self.assertEqual(outcome.status.value, "unknown_event")
+                assert outcome.event is not None
+                self.assertEqual(outcome.event.reason_code, reason_code)
+                self.assertEqual(outcome.event.severity, severity)
+
     def test_control_plane_events_have_reason_codes(self) -> None:
         cases = (
             (
@@ -535,6 +874,74 @@ class CiscoParserTests(unittest.TestCase):
                 self.assertEqual(outcome.event.ap_mac, "00:f8:2c:26:65:80")
                 self.assertEqual(outcome.event.reason_code, reason_code)
                 self.assertEqual(outcome.event.severity, severity)
+
+    def test_target_ap_control_plane_events_use_target_identity(self) -> None:
+        cases = (
+            (
+                (
+                    "<132>Cisco-00f8.2c26.6580: *spamReceiveTask: Jun 17 22:25:17.190: "
+                    "%LWAPP-4-AP_DB_ERR1: spam_apf.c:428 The sytem is unable to find AP "
+                    "00:f8:2c:27:f3:80 entry in the database, could not process delete "
+                    "WLAN ALL MNs message"
+                ),
+                "control_plane:lwapp_ap_db_entry_missing",
+                "00:f8:2c:27:f3:80",
+            ),
+            (
+                (
+                    "<131>Cisco-00f8.2c26.6580: *spamApTask0: May 28 00:12:14.249: "
+                    "%CAPWAP-3-MAX_RETRANSMISSIONS_REACHED: capwap_ac_sm.c:8073 Max "
+                    "retransmissions reached on AP(00:f8:2c:27:f3:80),message "
+                    "(CAPWAP_CONFIGURATION_UPDATE_REQUEST),number of pending messages(2)"
+                ),
+                "control_plane:capwap_max_retransmissions",
+                "00:f8:2c:27:f3:80",
+            ),
+            (
+                (
+                    "<131>Cisco-00f8.2c26.6580: *spamApTask0: Jun 17 22:27:45.722: "
+                    "%LWAPP-3-VENDOR_PLD_VALIDATE_ERR: spam_lrad.c:12312 Validation of "
+                    "SPAM_VENDOR_SPECIFIC_PAYLOAD(185) with length=9 failed - AP "
+                    "00:81:c4:f6:42:10"
+                ),
+                "control_plane:lwapp_vendor_payload_validation_failed",
+                "00:81:c4:f6:42:10",
+            ),
+        )
+        for raw_message, reason_code, ap_mac in cases:
+            with self.subTest(reason_code=reason_code):
+                record = RawSyslogRecord(
+                    id=76,
+                    received_at=utc_now(),
+                    sender_ip="198.51.100.26",
+                    raw_message=raw_message,
+                    vendor_guess="cisco",
+                    parse_status="received",
+                )
+                outcome = self.parser.parse(record)
+                self.assertEqual(outcome.status.value, "unknown_event")
+                assert outcome.event is not None
+                self.assertEqual(outcome.event.ap_mac, ap_mac)
+                self.assertEqual(outcome.event.reason_code, reason_code)
+
+    def test_rrm_missing_client_keeps_client_identity(self) -> None:
+        record = RawSyslogRecord(
+            id=77,
+            received_at=utc_now(),
+            sender_ip="198.51.100.26",
+            raw_message=(
+                "<131>Cisco-00f8.2c26.6580: *RRM-DCLNT-5_0: Jul 09 17:44:41.057: "
+                "%RRM-3-RRM_LOGMSG: rrmLrad.c:5290 RRM LOG: Client not found: "
+                "BE:DD:AA:E8:64:38"
+            ),
+            vendor_guess="cisco",
+            parse_status="received",
+        )
+        outcome = self.parser.parse(record)
+        self.assertEqual(outcome.status.value, "unknown_event")
+        assert outcome.event is not None
+        self.assertEqual(outcome.event.client_mac, "be:dd:aa:e8:64:38")
+        self.assertEqual(outcome.event.reason_code, "client_state:rrm_client_not_found")
 
     def test_default_cipher_suite_is_tagged_as_noise_unknown(self) -> None:
         record = RawSyslogRecord(
@@ -625,6 +1032,93 @@ class CiscoParserTests(unittest.TestCase):
         self.assertEqual(outcome.event.radio, "Dot11Radio0")
         self.assertEqual(outcome.event.reason_code, "deauthenticating_station")
         self.assertEqual(outcome.event.severity, "warning")
+
+    def test_flush_deauth_is_normalized(self) -> None:
+        record = RawSyslogRecord(
+            id=80,
+            received_at=utc_now(),
+            sender_ip="198.51.100.35",
+            raw_message=(
+                "<4>17098: AP:00f6.6353.1418: *May 27 07:23:37.027: "
+                "%DOT11-4-FLUSH_DEAUTH: Consecutive tx fail 500+: deauth 1475.5b93.387f"
+            ),
+            vendor_guess="cisco",
+            parse_status="received",
+        )
+        outcome = self.parser.parse(record)
+        self.assertEqual(outcome.status.value, "parsed")
+        assert outcome.event is not None
+        self.assertEqual(outcome.event.event_type, EventType.CLIENT_DEAUTHENTICATED.value)
+        self.assertEqual(outcome.event.ap_mac, "00:f6:63:53:14:18")
+        self.assertEqual(outcome.event.client_mac, "14:75:5b:93:38:7f")
+        self.assertEqual(outcome.event.reason_code, "consecutive_tx_fail_500_plus")
+
+    def test_capwap_join_and_state_changes_are_normalized(self) -> None:
+        joined_record = RawSyslogRecord(
+            id=81,
+            received_at=utc_now(),
+            sender_ip="198.51.100.35",
+            raw_message=(
+                "<5>69: AP:00f6.6353.1418: *Jun 17 13:27:46.639: "
+                "%CAPWAP-5-JOINEDCONTROLLER: AP has joined controller Cisco-00f8.2c26.6580"
+            ),
+            vendor_guess="cisco",
+            parse_status="received",
+        )
+        joined_outcome = self.parser.parse(joined_record)
+        self.assertEqual(joined_outcome.status.value, "parsed")
+        assert joined_outcome.event is not None
+        self.assertEqual(joined_outcome.event.event_type, EventType.AP_UP.value)
+        self.assertEqual(joined_outcome.event.ap_mac, "00:f6:63:53:14:18")
+        self.assertEqual(joined_outcome.event.reason_code, "capwap_joined_controller")
+
+        down_record = RawSyslogRecord(
+            id=82,
+            received_at=utc_now(),
+            sender_ip="198.51.100.35",
+            raw_message=(
+                "<5>19845: AP:00f6.6353.1418: *Jun 17 13:25:13.683: "
+                "%LWAPP-5-CHANGED: CAPWAP changed state to DOWN"
+            ),
+            vendor_guess="cisco",
+            parse_status="received",
+        )
+        down_outcome = self.parser.parse(down_record)
+        self.assertEqual(down_outcome.status.value, "parsed")
+        assert down_outcome.event is not None
+        self.assertEqual(down_outcome.event.event_type, EventType.AP_DOWN.value)
+        self.assertEqual(down_outcome.event.reason_code, "capwap_state:down")
+
+    def test_dfs_scan_start_and_complete_are_normalized(self) -> None:
+        cases = (
+            (
+                "<6>4106: AP:00f6.6353.1418: *Jul 15 13:41:20.451: "
+                "%DOT11-6-DFS_SCAN_START: DFS: Scanning frequency 5620 MHz for 60 seconds.",
+                "dfs_scan:start",
+            ),
+            (
+                "<6>4111: AP:00f6.6353.1418: *Jul 15 13:42:20.651: "
+                "%DOT11-6-DFS_SCAN_COMPLETE: DFS scan complete on frequency 5620 MHz",
+                "dfs_scan:complete",
+            ),
+        )
+        for raw_message, reason_code in cases:
+            with self.subTest(reason_code=reason_code):
+                record = RawSyslogRecord(
+                    id=83,
+                    received_at=utc_now(),
+                    sender_ip="198.51.100.35",
+                    raw_message=raw_message,
+                    vendor_guess="cisco",
+                    parse_status="received",
+                )
+                outcome = self.parser.parse(record)
+                self.assertEqual(outcome.status.value, "parsed")
+                assert outcome.event is not None
+                self.assertEqual(outcome.event.event_type, EventType.RADAR_OR_DFS_EVENT.value)
+                self.assertEqual(outcome.event.channel, 124)
+                self.assertEqual(outcome.event.reason_code, reason_code)
+                self.assertEqual(outcome.event.severity, "info")
 
     def test_expected_radio_reset_is_normalized_as_ap_down(self) -> None:
         record = RawSyslogRecord(
