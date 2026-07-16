@@ -35,6 +35,7 @@ class AnalyticsTests(unittest.TestCase):
         result = self.service.get_wifi_health(60)
         self.assertGreaterEqual(result["total_events"], 10)
         self.assertGreaterEqual(result["auth_failure_count"], 2)
+        self.assertGreaterEqual(result["auth_failure_event_count"], 2)
         self.assertGreaterEqual(result["ap_down_count"], 2)
         self.assertGreaterEqual(result["ap_down_event_count"], 2)
         self.assertTrue(result["top_noisy_aps"])
@@ -117,6 +118,77 @@ class AnalyticsTests(unittest.TestCase):
         finally:
             correlation_service.repository.close()
 
+    def test_auth_failures_are_correlated_for_health_but_remain_visible(self) -> None:
+        db_path = Path(self.temp_dir.name) / "auth-failure-correlation.db"
+        correlation_service = WiFiDiagnosticsService(
+            SQLiteRepository(db_path),
+            AppConfig(db_path=db_path),
+        )
+        correlation_service.repository.initialize()
+        try:
+            now = utc_now()
+            for index, reason_code in enumerate(
+                (
+                    "assocreq_proc_failed:max_sta_load_balance_decision_failure",
+                    "assocreq_proc_failed:max_sta_load_balance_decision_failure",
+                    "invalid_replay_counter",
+                    "invalid_replay_counter",
+                    "max_eapol_key_retrans",
+                )
+            ):
+                correlation_service.repository.insert_normalized_event(
+                    NormalizedEvent(
+                        ts=now - timedelta(seconds=10) + timedelta(seconds=index),
+                        vendor="cisco",
+                        device_id="Cisco-00f8.2c26.6580",
+                        ap_name="AP-Auth",
+                        ap_mac="00:f8:2c:26:65:80",
+                        client_mac="50:14:79:c8:69:55",
+                        client_ip=None,
+                        ssid="ChaCha",
+                        band=None,
+                        radio=None,
+                        channel=None,
+                        event_type="auth_failure",
+                        severity="error",
+                        reason_code=reason_code,
+                        message=f"Authentication transition {index}",
+                        raw_event_id=None,
+                        parser_version="test",
+                    )
+                )
+
+            health = correlation_service.get_wifi_health(60)
+            self.assertEqual(health["total_events"], 5)
+            self.assertEqual(health["auth_failure_event_count"], 5)
+            self.assertEqual(health["auth_failure_count"], 1)
+            self.assertEqual(health["wifi_health_score"], 94)
+            self.assertEqual(health["top_noisy_aps"][0]["events"], 1)
+            self.assertEqual(health["top_noisy_aps"][0]["score"], 6)
+            self.assertEqual(health["top_unstable_clients"][0]["events"], 1)
+            self.assertEqual(correlation_service.top_unstable_clients()[0]["events"], 1)
+
+            self.assertEqual(correlation_service.get_auth_failures(60)["total"], 5)
+            ap_status = correlation_service.get_ap_status("AP-Auth", 60)
+            self.assertEqual(ap_status["event_counts_by_type"]["auth_failure"], 5)
+            self.assertEqual(len(ap_status["latest_events"]), 5)
+            self.assertEqual(
+                len(
+                    correlation_service.search_wifi_events(
+                        event_type="auth_failure", minutes=60, limit=10
+                    )["matched_events"]
+                ),
+                5,
+            )
+
+            slowdown = correlation_service.explain_network_slowdown_context(60)
+            self.assertEqual(
+                slowdown["dominant_issue_categories"],
+                [{"event_type": "auth_failure", "count": 1}],
+            )
+        finally:
+            correlation_service.repository.close()
+
     def test_ap_down_correlation_separates_aps_and_incidents(self) -> None:
         db_path = Path(self.temp_dir.name) / "ap-down-separation.db"
         correlation_service = WiFiDiagnosticsService(
@@ -165,6 +237,7 @@ class AnalyticsTests(unittest.TestCase):
         self.assertIn("current", result)
         self.assertIn("previous", result)
         self.assertIn("delta", result)
+        self.assertIn("auth_failure_event_change", result["delta"])
         self.assertIn("ap_down_event_change", result["delta"])
         self.assertEqual(result["current"]["total_events"], self.service.get_wifi_health(60)["total_events"])
 

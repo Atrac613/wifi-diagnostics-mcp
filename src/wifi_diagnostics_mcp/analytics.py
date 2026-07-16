@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from .config import AppConfig
 from .models import EventType, NormalizedEvent, SearchFilters, utc_now
@@ -38,6 +38,8 @@ class WiFiAnalytics:
         previous = self._build_wifi_health(previous_start, previous_end, window_minutes)
         delta = {
             "auth_failure_change": current["auth_failure_count"] - previous["auth_failure_count"],
+            "auth_failure_event_change": current["auth_failure_event_count"]
+            - previous["auth_failure_event_count"],
             "disassociation_change": current["disassociation_count"] - previous["disassociation_count"],
             "deauthentication_change": current["deauthentication_count"] - previous["deauthentication_count"],
             "roam_failure_change": current["roam_failure_count"] - previous["roam_failure_count"],
@@ -223,7 +225,7 @@ class WiFiAnalytics:
         health = self.get_wifi_health(lookback_minutes, now=now)
         compare = self.compare_wifi_windows(lookback_minutes, now=now)
         dominant_categories = self._dominant_categories(
-            self._correlate_ap_down_incidents(
+            self._correlate_health_incidents(
                 self._issue_analysis_events(
                     self._fetch_events(
                         now - timedelta(minutes=lookback_minutes),
@@ -264,13 +266,17 @@ class WiFiAnalytics:
     def top_unstable_clients(self, minutes: int, top_n: int = 10) -> list[dict[str, Any]]:
         end = utc_now()
         start = end - timedelta(minutes=minutes)
-        events = self._issue_analysis_events(self._fetch_events(start, end=end, limit=3000))
+        events = self._correlate_health_incidents(
+            self._issue_analysis_events(
+                self._fetch_events(start, end=end, limit=3000)
+            )
+        )
         return self._rank_entities(events, "client_mac", top_n)
 
     def _build_wifi_health(self, start: datetime, end: datetime, minutes: int) -> dict[str, Any]:
         events = self._fetch_events(start, end=end, limit=3000)
         issue_events = self._issue_analysis_events(events)
-        correlated_issue_events = self._correlate_ap_down_incidents(issue_events)
+        correlated_issue_events = self._correlate_health_incidents(issue_events)
         counts = self._health_score_counts(correlated_issue_events)
         issue_counts = Counter(event.event_type for event in issue_events)
         top_noisy_aps = self._rank_entities(correlated_issue_events, "ap_name", 5)
@@ -280,6 +286,9 @@ class WiFiAnalytics:
             "window": self._window(minutes, start, end),
             "total_events": len(events),
             "auth_failure_count": counts.get(EventType.AUTH_FAILURE.value, 0),
+            "auth_failure_event_count": issue_counts.get(
+                EventType.AUTH_FAILURE.value, 0
+            ),
             "disassociation_count": counts.get(EventType.CLIENT_DISASSOCIATED.value, 0),
             "deauthentication_count": counts.get(EventType.CLIENT_DEAUTHENTICATED.value, 0),
             "roam_failure_count": counts.get(EventType.ROAM_FAILURE.value, 0),
@@ -383,41 +392,65 @@ class WiFiAnalytics:
     def _issue_analysis_events(self, events: Iterable[NormalizedEvent]) -> list[NormalizedEvent]:
         return [event for event in events if not self._exclude_from_issue_ranking(event)]
 
-    def _correlate_ap_down_incidents(
+    def _correlate_health_incidents(
         self, events: Iterable[NormalizedEvent]
     ) -> list[NormalizedEvent]:
-        visible_events = list(events)
-        window_seconds = float(
-            self.config.health_score_thresholds.get(
-                "ap_down_incident_window_seconds", 10
-            )
+        correlated_events = self._correlate_event_incidents(
+            events,
+            event_type=EventType.AP_DOWN.value,
+            window_seconds=float(
+                self.config.health_score_thresholds.get(
+                    "ap_down_incident_window_seconds", 10
+                )
+            ),
+            identity_getter=self._ap_incident_identity,
         )
+        return self._correlate_event_incidents(
+            correlated_events,
+            event_type=EventType.AUTH_FAILURE.value,
+            window_seconds=float(
+                self.config.health_score_thresholds.get(
+                    "auth_failure_incident_window_seconds", 10
+                )
+            ),
+            identity_getter=self._auth_incident_identity,
+        )
+
+    @staticmethod
+    def _correlate_event_incidents(
+        events: Iterable[NormalizedEvent],
+        *,
+        event_type: str,
+        window_seconds: float,
+        identity_getter: Callable[[NormalizedEvent], str | None],
+    ) -> list[NormalizedEvent]:
+        visible_events = list(events)
         if window_seconds <= 0:
             return visible_events
 
         keep_indexes = {
             index
             for index, event in enumerate(visible_events)
-            if event.event_type != EventType.AP_DOWN.value
+            if event.event_type != event_type
         }
-        latest_by_ap: dict[str, datetime] = {}
-        ap_down_events = sorted(
+        latest_by_identity: dict[str, datetime] = {}
+        incident_events = sorted(
             (
                 (index, event)
                 for index, event in enumerate(visible_events)
-                if event.event_type == EventType.AP_DOWN.value
+                if event.event_type == event_type
             ),
             key=lambda item: (item[1].ts, item[0]),
         )
-        for index, event in ap_down_events:
-            identity = self._ap_incident_identity(event)
+        for index, event in incident_events:
+            identity = identity_getter(event)
             if identity is None:
                 keep_indexes.add(index)
                 continue
-            previous = latest_by_ap.get(identity)
+            previous = latest_by_identity.get(identity)
             if previous is None or (event.ts - previous).total_seconds() > window_seconds:
                 keep_indexes.add(index)
-            latest_by_ap[identity] = event.ts
+            latest_by_identity[identity] = event.ts
         return [
             event for index, event in enumerate(visible_events) if index in keep_indexes
         ]
@@ -434,6 +467,12 @@ class WiFiAnalytics:
                     return f"mac:{metadata_mac.lower()}"
             return f"name:{event.ap_name.lower()}"
         return None
+
+    def _auth_incident_identity(self, event: NormalizedEvent) -> str | None:
+        if not event.client_mac:
+            return None
+        ap_identity = self._ap_incident_identity(event) or "ap:unknown"
+        return f"{ap_identity}|client:{event.client_mac.lower()}"
 
     def _drilldown_visible_events(self, events: Iterable[NormalizedEvent]) -> list[NormalizedEvent]:
         return [event for event in events if not self._exclude_from_drilldown(event)]

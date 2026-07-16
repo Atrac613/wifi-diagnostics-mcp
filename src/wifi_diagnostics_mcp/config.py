@@ -13,6 +13,7 @@ DEFAULT_HEALTH_SCORE_THRESHOLDS: dict[str, Any] = {
     "observation_floor": 5,
     "insufficient_data_ceiling": 72,
     "ap_down_incident_window_seconds": 10,
+    "auth_failure_incident_window_seconds": 10,
     "weights": {
         "auth_failure": 6,
         "client_disassociated": 4,

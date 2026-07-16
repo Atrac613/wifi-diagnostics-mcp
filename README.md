@@ -476,6 +476,11 @@ Important nuance:
   incident for health penalties, problem-AP rankings, and dominant issue
   categories; `ap_down_event_count` keeps the uncorrelated transition count,
   and AP drilldowns and event search still expose every transition
+- `auth_failure` events for the same AP and client within
+  `auth_failure_incident_window_seconds` (10 seconds by default) are likewise
+  counted as one connection-failure incident; `auth_failure_event_count` keeps
+  the uncorrelated failure count, and authentication summaries, AP drilldowns,
+  and event search still expose every failure
 - `search_wifi_events` returns normalized fields by default and only includes
   `raw_message` when `include_raw=true` is requested
 
