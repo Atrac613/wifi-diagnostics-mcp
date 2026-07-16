@@ -36,6 +36,7 @@ class AppConfig:
     syslog_udp_port: int = 5514
     syslog_tcp_port: int = 5515
     syslog_timestamp_timezone: str = "UTC"
+    syslog_timestamp_timezone_by_sender: dict[str, str] = field(default_factory=dict)
     db_path: Path = Path("wifi_diagnostics.db")
     raw_syslog_archive_path: Path | None = None
     sample_log_roots: tuple[Path, ...] = field(default_factory=lambda: DEFAULT_SAMPLE_LOG_ROOTS)
@@ -64,6 +65,9 @@ class AppConfig:
             syslog_udp_port=int(os.getenv("SYSLOG_UDP_PORT", "5514")),
             syslog_tcp_port=int(os.getenv("SYSLOG_TCP_PORT", "5515")),
             syslog_timestamp_timezone=os.getenv("SYSLOG_TIMESTAMP_TIMEZONE", "UTC"),
+            syslog_timestamp_timezone_by_sender=_string_mapping_env(
+                "SYSLOG_TIMESTAMP_TIMEZONE_BY_SENDER"
+            ),
             db_path=Path(os.getenv("DB_PATH", "wifi_diagnostics.db")),
             raw_syslog_archive_path=_optional_path_env("RAW_SYSLOG_ARCHIVE_PATH"),
             sample_log_roots=_path_list_env("SAMPLE_LOG_ROOTS", DEFAULT_SAMPLE_LOG_ROOTS),
@@ -93,12 +97,39 @@ class AppConfig:
 
     @property
     def syslog_timestamp_tzinfo(self) -> tzinfo:
-        try:
-            return ZoneInfo(self.syslog_timestamp_timezone)
-        except ZoneInfoNotFoundError as exc:
-            raise ValueError(
-                f"invalid SYSLOG_TIMESTAMP_TIMEZONE: {self.syslog_timestamp_timezone}"
-            ) from exc
+        return _zoneinfo(self.syslog_timestamp_timezone, "SYSLOG_TIMESTAMP_TIMEZONE")
+
+    @property
+    def syslog_timestamp_tzinfo_by_sender(self) -> dict[str, tzinfo]:
+        return {
+            sender_ip: _zoneinfo(
+                timezone_name,
+                f"SYSLOG_TIMESTAMP_TIMEZONE_BY_SENDER[{sender_ip!r}]",
+            )
+            for sender_ip, timezone_name in self.syslog_timestamp_timezone_by_sender.items()
+        }
+
+
+def _zoneinfo(timezone_name: str, setting_name: str) -> tzinfo:
+    try:
+        return ZoneInfo(timezone_name)
+    except ZoneInfoNotFoundError as exc:
+        raise ValueError(f"invalid {setting_name}: {timezone_name}") from exc
+
+
+def _string_mapping_env(name: str) -> dict[str, str]:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return {}
+    try:
+        loaded = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"invalid {name}: expected a JSON object") from exc
+    if not isinstance(loaded, dict) or not all(
+        isinstance(key, str) and isinstance(value, str) for key, value in loaded.items()
+    ):
+        raise ValueError(f"invalid {name}: expected a JSON object of string values")
+    return {key.strip(): value.strip() for key, value in loaded.items() if key.strip()}
 
 
 def _env_bool(name: str, default: bool) -> bool:

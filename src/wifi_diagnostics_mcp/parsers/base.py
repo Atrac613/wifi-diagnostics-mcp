@@ -4,6 +4,7 @@ import re
 from abc import ABC, abstractmethod
 from calendar import month_abbr
 from datetime import UTC, datetime, tzinfo
+from typing import Mapping
 
 from ..models import EventType, NormalizedEvent, ParseOutcome, ParseStatus, RawSyslogRecord, Severity
 
@@ -21,8 +22,13 @@ class BaseParser(ABC):
     vendor_name = "unknown"
     parser_version = "base-1.0"
 
-    def __init__(self, syslog_timestamp_tzinfo: tzinfo = UTC) -> None:
+    def __init__(
+        self,
+        syslog_timestamp_tzinfo: tzinfo = UTC,
+        syslog_timestamp_tzinfo_by_sender: Mapping[str, tzinfo] | None = None,
+    ) -> None:
         self.syslog_timestamp_tzinfo = syslog_timestamp_tzinfo
+        self.syslog_timestamp_tzinfo_by_sender = dict(syslog_timestamp_tzinfo_by_sender or {})
 
     @abstractmethod
     def parse(self, record: RawSyslogRecord) -> ParseOutcome:
@@ -105,7 +111,11 @@ class BaseParser(ABC):
             return record.received_at.astimezone(UTC)
         values = match.groupdict()
         month = list(month_abbr).index(values["month"])
-        anchor = record.received_at.astimezone(self.syslog_timestamp_tzinfo)
+        timestamp_tzinfo = self.syslog_timestamp_tzinfo_by_sender.get(
+            record.sender_ip,
+            self.syslog_timestamp_tzinfo,
+        )
+        anchor = record.received_at.astimezone(timestamp_tzinfo)
         candidates: list[datetime] = []
         for year in (anchor.year - 1, anchor.year, anchor.year + 1):
             try:
@@ -117,7 +127,7 @@ class BaseParser(ABC):
                         hour=int(values["hour"]),
                         minute=int(values["minute"]),
                         second=int(values["second"]),
-                        tzinfo=self.syslog_timestamp_tzinfo,
+                        tzinfo=timestamp_tzinfo,
                     )
                 )
             except ValueError:

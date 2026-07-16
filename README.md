@@ -298,6 +298,7 @@ Environment variables:
 - `SYSLOG_UDP_PORT`
 - `SYSLOG_TCP_PORT`
 - `SYSLOG_TIMESTAMP_TIMEZONE`
+- `SYSLOG_TIMESTAMP_TIMEZONE_BY_SENDER`
 - `DB_PATH`
 - `RAW_SYSLOG_ARCHIVE_PATH`
 - `SAMPLE_LOG_ROOTS`
@@ -317,7 +318,8 @@ Example:
 ```bash
 export SYSLOG_UDP_PORT=5514
 export SYSLOG_TCP_PORT=5515
-export SYSLOG_TIMESTAMP_TIMEZONE=UTC
+export SYSLOG_TIMESTAMP_TIMEZONE=Asia/Tokyo
+export SYSLOG_TIMESTAMP_TIMEZONE_BY_SENDER='{"192.168.100.203":"UTC"}'
 export DB_PATH=./wifi_diagnostics.db
 export RAW_SYSLOG_ARCHIVE_PATH=./raw_syslog.jsonl
 export SAMPLE_LOG_ROOTS=./tests/fixtures
@@ -420,9 +422,15 @@ If a sender omits timezone information in the syslog timestamp, this server uses
 stored normalized event timestamp back to UTC. It also applies a nearest-year
 heuristic to avoid year-rollover mistakes around January.
 
-When you change `SYSLOG_TIMESTAMP_TIMEZONE` for an existing deployment, already
-saved `normalized_events` will still keep the old interpretation. To rebuild
-them from `raw_syslog`, run:
+When devices use different local clocks, set
+`SYSLOG_TIMESTAMP_TIMEZONE_BY_SENDER` to a JSON object whose keys are exact
+sender IP addresses and whose values are IANA timezone names. A sender-specific
+value overrides `SYSLOG_TIMESTAMP_TIMEZONE`; all other senders keep using the
+default.
+
+When you change either timestamp timezone setting for an existing deployment,
+already saved `normalized_events` will still keep the old interpretation. To
+rebuild them from `raw_syslog`, run:
 
 ```bash
 python3 -m wifi_diagnostics_mcp.reparse_raw_syslog

@@ -1435,6 +1435,32 @@ class CiscoParserTests(unittest.TestCase):
             datetime(2025, 12, 31, 14, 59, 59, tzinfo=UTC),
         )
 
+    def test_timestamp_timezone_can_be_overridden_by_sender(self) -> None:
+        parser = CiscoParser(
+            syslog_timestamp_tzinfo=timezone(timedelta(hours=9)),
+            syslog_timestamp_tzinfo_by_sender={"192.0.2.203": UTC},
+        )
+        record = RawSyslogRecord(
+            id=12,
+            received_at=datetime(2026, 7, 16, 13, 18, 28, tzinfo=UTC),
+            sender_ip="192.0.2.203",
+            raw_message=(
+                "<6>4326: AP:00f6.6353.1418: *Jul 16 13:18:26.779: "
+                "%DOT11-6-ASSOC: Interface Dot11Radio0, Station 0031.92cb.4e01 "
+                "REAP Associated KEY_MGMT[Open]"
+            ),
+            vendor_guess="cisco",
+            parse_status="received",
+        )
+
+        outcome = parser.parse(record)
+
+        assert outcome.event is not None
+        self.assertEqual(
+            outcome.event.ts,
+            datetime(2026, 7, 16, 13, 18, 26, tzinfo=UTC),
+        )
+
     def test_ap_metadata_prefers_friendly_name_for_same_ap_mac(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "wifi.db"

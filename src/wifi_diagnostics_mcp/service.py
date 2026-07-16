@@ -24,10 +24,11 @@ class WiFiDiagnosticsService:
         self.config = config
         self.vendor_detector = VendorDetector()
         parser_tzinfo = config.syslog_timestamp_tzinfo
+        parser_tzinfo_by_sender = config.syslog_timestamp_tzinfo_by_sender
         self.parsers = {
-            Vendor.CISCO.value: CiscoParser(parser_tzinfo),
-            Vendor.NETGEAR.value: NetgearParser(parser_tzinfo),
-            Vendor.UNKNOWN.value: GenericParser(parser_tzinfo),
+            Vendor.CISCO.value: CiscoParser(parser_tzinfo, parser_tzinfo_by_sender),
+            Vendor.NETGEAR.value: NetgearParser(parser_tzinfo, parser_tzinfo_by_sender),
+            Vendor.UNKNOWN.value: GenericParser(parser_tzinfo, parser_tzinfo_by_sender),
         }
         self.analytics = WiFiAnalytics(repository, config)
 
