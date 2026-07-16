@@ -637,12 +637,14 @@ class WiFiAnalytics:
     def _rank_entities(
         self, events: Iterable[NormalizedEvent], field_name: str, top_n: int
     ) -> list[dict[str, Any]]:
+        weights: dict[str, int] = self.config.health_score_thresholds.get("weights", {})
         groups: dict[str, list[NormalizedEvent]] = defaultdict(list)
         for event in events:
+            if int(weights.get(event.event_type, 0)) <= 0:
+                continue
             key = self._event_ap_name(event) if field_name == "ap_name" else getattr(event, field_name)
             if key:
                 groups[str(key)].append(event)
-        weights: dict[str, int] = self.config.health_score_thresholds.get("weights", {})
         ranked: list[dict[str, Any]] = []
         for key, group in groups.items():
             counts = Counter(event.event_type for event in group)

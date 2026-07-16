@@ -41,6 +41,86 @@ class AnalyticsTests(unittest.TestCase):
         self.assertTrue(result["top_noisy_aps"])
         self.assertIn("wifi_health_score", result)
 
+    def test_problem_rankings_exclude_successful_events(self) -> None:
+        db_path = Path(self.temp_dir.name) / "problem-ranking.db"
+        ranking_service = WiFiDiagnosticsService(
+            SQLiteRepository(db_path),
+            AppConfig(db_path=db_path),
+        )
+        ranking_service.repository.initialize()
+        try:
+            now = utc_now()
+            for index in range(5):
+                ranking_service.repository.insert_normalized_event(
+                    NormalizedEvent(
+                        ts=now - timedelta(seconds=index),
+                        vendor="cisco",
+                        device_id="AP-Ranking",
+                        ap_name="AP-Ranking",
+                        ap_mac="00:f8:2c:26:65:80",
+                        client_mac="aa:bb:cc:dd:ee:01",
+                        client_ip=None,
+                        ssid="ChaCha",
+                        band=None,
+                        radio=None,
+                        channel=None,
+                        event_type="client_associated",
+                        severity="info",
+                        reason_code="associated",
+                        message=f"Successful association {index}",
+                        raw_event_id=None,
+                        parser_version="test",
+                    )
+                )
+            ranking_service.repository.insert_normalized_event(
+                NormalizedEvent(
+                    ts=now - timedelta(seconds=6),
+                    vendor="cisco",
+                    device_id="AP-Ranking",
+                    ap_name="AP-Ranking",
+                    ap_mac="00:f8:2c:26:65:80",
+                    client_mac="aa:bb:cc:dd:ee:02",
+                    client_ip=None,
+                    ssid="ChaCha",
+                    band=None,
+                    radio=None,
+                    channel=None,
+                    event_type="auth_failure",
+                    severity="error",
+                    reason_code="bad_credentials",
+                    message="Authentication failed",
+                    raw_event_id=None,
+                    parser_version="test",
+                )
+            )
+
+            health = ranking_service.get_wifi_health(60)
+            self.assertEqual(
+                health["top_noisy_aps"],
+                [
+                    {
+                        "ap_name": "AP-Ranking",
+                        "events": 1,
+                        "score": 6,
+                        "dominant_event_type": "auth_failure",
+                    }
+                ],
+            )
+            self.assertEqual(
+                health["top_unstable_clients"],
+                [
+                    {
+                        "client_mac": "aa:bb:cc:dd:ee:02",
+                        "events": 1,
+                        "score": 6,
+                        "dominant_event_type": "auth_failure",
+                    }
+                ],
+            )
+            self.assertEqual(ranking_service.top_unstable_clients(), health["top_unstable_clients"])
+        finally:
+            ranking_service.repository.close()
+
     def test_ap_down_transitions_are_correlated_for_health_but_remain_visible(self) -> None:
         db_path = Path(self.temp_dir.name) / "ap-down-correlation.db"
         correlation_service = WiFiDiagnosticsService(
