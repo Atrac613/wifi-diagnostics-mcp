@@ -8,7 +8,7 @@ from .base import BaseParser, normalize_mac
 
 class CiscoParser(BaseParser):
     vendor_name = Vendor.CISCO.value
-    parser_version = "cisco-regex-1.13"
+    parser_version = "cisco-regex-1.14"
 
     _assoc = re.compile(
         r'AP "(?P<ap_name>[^"]+)".*?Interface (?P<radio>[A-Za-z0-9/]+), '
@@ -245,7 +245,7 @@ class CiscoParser(BaseParser):
     _target_ap_control_plane_issue = re.compile(
         r"(?:Cisco-|AP:)(?P<controller_ap_mac>(?:[0-9A-Fa-f]{4}\.){2}[0-9A-Fa-f]{4}).*?"
         r"%(?P<mnemonic>CAPWAP-3-MAX_RETRANSMISSIONS_REACHED|"
-        r"LWAPP-3-VENDOR_PLD_VALIDATE_ERR):.*?AP(?:\(|\s+)"
+        r"LWAPP-3-VENDOR_PLD_VALIDATE_ERR|LWAPP-3-WLAN_ERR2):.*?AP(?:\(|\s+)"
         r"(?P<ap_mac>(?:[0-9A-Fa-f]{4}\.){2}[0-9A-Fa-f]{4}|(?:[0-9A-Fa-f]{2}[:.-]){5}[0-9A-Fa-f]{2})"
     )
     _log_q_ind_assocreq = re.compile(
@@ -1003,6 +1003,7 @@ class CiscoParser(BaseParser):
         reason_by_mnemonic = {
             "CAPWAP-3-MAX_RETRANSMISSIONS_REACHED": "control_plane:capwap_max_retransmissions",
             "LWAPP-3-VENDOR_PLD_VALIDATE_ERR": "control_plane:lwapp_vendor_payload_validation_failed",
+            "LWAPP-3-WLAN_ERR2": "control_plane:lwapp_3_wlan_err2",
         }
         return self._build_reasoned_unknown(
             record,

@@ -509,6 +509,56 @@ class AnalyticsTests(unittest.TestCase):
         finally:
             aux_service.repository.close()
 
+    def test_wme_and_incorrect_ap_signals_are_drilldown_only(self) -> None:
+        db_path = Path(self.temp_dir.name) / "client-aux-signals.db"
+        aux_service = WiFiDiagnosticsService(
+            SQLiteRepository(db_path),
+            AppConfig(db_path=db_path),
+        )
+        aux_service.repository.initialize()
+        try:
+            now = utc_now()
+            reason_codes = (
+                "wme:addts_request_parse_failed",
+                "client_state:action_frame_incorrect_ap",
+            )
+            for index in range(6):
+                reason_code = reason_codes[index % len(reason_codes)]
+                aux_service.repository.insert_normalized_event(
+                    NormalizedEvent(
+                        ts=now - timedelta(seconds=index),
+                        vendor="cisco",
+                        device_id="Cisco-00f8.2c26.6580",
+                        ap_name="AP-Aux",
+                        ap_mac="00:f8:2c:26:65:80",
+                        client_mac="22:ea:83:29:de:3f",
+                        client_ip=None,
+                        ssid=None,
+                        band=None,
+                        radio=None,
+                        channel=None,
+                        event_type="unknown_wifi_event",
+                        severity="info",
+                        reason_code=reason_code,
+                        message=f"Auxiliary client signal {index}",
+                        raw_event_id=None,
+                        parser_version="test",
+                    )
+                )
+
+            health = aux_service.get_wifi_health(60)
+            self.assertEqual(health["total_events"], 6)
+            self.assertEqual(health["wifi_health_score"], 100)
+            self.assertEqual(health["top_noisy_aps"], [])
+            self.assertEqual(health["top_unstable_clients"], [])
+
+            ap_status = aux_service.get_ap_status("AP-Aux", 60)
+            self.assertEqual(ap_status["event_counts_by_type"], {})
+            self.assertEqual(ap_status["top_clients"], [])
+            self.assertEqual(len(ap_status["latest_events"]), 6)
+        finally:
+            aux_service.repository.close()
+
     def test_ap_status_keeps_safec_error_in_latest_events(self) -> None:
         aux_service = WiFiDiagnosticsService(
             SQLiteRepository(Path(self.temp_dir.name) / "ap-status-safec.db"),

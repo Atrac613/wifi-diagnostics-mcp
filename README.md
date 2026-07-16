@@ -467,8 +467,8 @@ Important nuance:
 - low observation volume is capped to avoid treating “no data” as perfect health
 - parser-tagged noise events with `reason_code` values starting with `noise:`
   are excluded from health score penalties and AP/client issue rankings
-- selected low-priority unknown signals such as `mobile_station_not_found`
-  and `safec_error:*`
+- selected low-priority unknown signals such as `mobile_station_not_found`,
+  `safec_error:*`, `wme:*`, and `client_state:action_frame_incorrect_ap`
   are also excluded from health score penalties and AP/client issue rankings
   while remaining visible in drilldown views
 - `ap_down` transitions for the same AP within

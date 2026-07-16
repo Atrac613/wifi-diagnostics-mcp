@@ -907,6 +907,15 @@ class CiscoParserTests(unittest.TestCase):
                 "control_plane:lwapp_vendor_payload_validation_failed",
                 "00:81:c4:f6:42:10",
             ),
+            (
+                (
+                    "<131>Cisco-00f8.2c26.6580: *spamReceiveTask: Jul 16 22:00:42.297: "
+                    "%LWAPP-3-WLAN_ERR2: spam_lrad.c:40402 The system is unable to find "
+                    "WLAN 5 in Slot 1 to be deleted; AP 00:81:c4:f6:42:10"
+                ),
+                "control_plane:lwapp_3_wlan_err2",
+                "00:81:c4:f6:42:10",
+            ),
         )
         for raw_message, reason_code, ap_mac in cases:
             with self.subTest(reason_code=reason_code):

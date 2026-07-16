@@ -11,10 +11,12 @@ from .storage import Repository
 
 class WiFiAnalytics:
     _AUXILIARY_UNKNOWN_REASON_CODES = {
+        "client_state:action_frame_incorrect_ap",
         "mobile_station_not_found",
     }
     _AUXILIARY_UNKNOWN_REASON_PREFIXES = (
         "safec_error:",
+        "wme:",
     )
 
     def __init__(self, repository: Repository, config: AppConfig) -> None:
