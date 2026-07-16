@@ -471,6 +471,11 @@ Important nuance:
   and `safec_error:*`
   are also excluded from health score penalties and AP/client issue rankings
   while remaining visible in drilldown views
+- `ap_down` transitions for the same AP within
+  `ap_down_incident_window_seconds` (10 seconds by default) are counted as one
+  incident for health penalties, problem-AP rankings, and dominant issue
+  categories; `ap_down_event_count` keeps the uncorrelated transition count,
+  and AP drilldowns and event search still expose every transition
 - `search_wifi_events` returns normalized fields by default and only includes
   `raw_message` when `include_raw=true` is requested
 

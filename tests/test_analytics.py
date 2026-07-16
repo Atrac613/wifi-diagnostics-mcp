@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import unittest
+from datetime import timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,14 +36,136 @@ class AnalyticsTests(unittest.TestCase):
         self.assertGreaterEqual(result["total_events"], 10)
         self.assertGreaterEqual(result["auth_failure_count"], 2)
         self.assertGreaterEqual(result["ap_down_count"], 2)
+        self.assertGreaterEqual(result["ap_down_event_count"], 2)
         self.assertTrue(result["top_noisy_aps"])
         self.assertIn("wifi_health_score", result)
+
+    def test_ap_down_transitions_are_correlated_for_health_but_remain_visible(self) -> None:
+        db_path = Path(self.temp_dir.name) / "ap-down-correlation.db"
+        correlation_service = WiFiDiagnosticsService(
+            SQLiteRepository(db_path),
+            AppConfig(db_path=db_path),
+        )
+        correlation_service.repository.initialize()
+        try:
+            now = utc_now()
+            for index, reason_code in enumerate(
+                (
+                    "radio_reset:10",
+                    "radio_reset:46",
+                    "radio_state:down",
+                    "radio_state:reset",
+                    "radio_state:line_protocol_down",
+                )
+            ):
+                correlation_service.repository.insert_normalized_event(
+                    NormalizedEvent(
+                        ts=now - timedelta(seconds=10) + timedelta(milliseconds=index * 400),
+                        vendor="cisco",
+                        device_id="AP:00f6.6353.1418",
+                        ap_name="AP-Radio",
+                        ap_mac="00:f6:63:53:14:18",
+                        client_mac=None,
+                        client_ip=None,
+                        ssid=None,
+                        band="5GHz",
+                        radio="Dot11Radio1",
+                        channel=None,
+                        event_type="ap_down",
+                        severity="warning",
+                        reason_code=reason_code,
+                        message=f"AP radio transition {index}",
+                        raw_event_id=None,
+                        parser_version="test",
+                    )
+                )
+
+            health = correlation_service.get_wifi_health(60)
+            self.assertEqual(health["total_events"], 5)
+            self.assertEqual(health["ap_down_event_count"], 5)
+            self.assertEqual(health["ap_down_count"], 1)
+            self.assertEqual(health["wifi_health_score"], 78)
+            self.assertEqual(
+                health["top_noisy_aps"],
+                [
+                    {
+                        "ap_name": "AP-Radio",
+                        "events": 1,
+                        "score": 22,
+                        "dominant_event_type": "ap_down",
+                    }
+                ],
+            )
+
+            ap_status = correlation_service.get_ap_status("AP-Radio", 60)
+            self.assertEqual(ap_status["event_counts_by_type"]["ap_down"], 5)
+            self.assertEqual(len(ap_status["latest_events"]), 5)
+            self.assertEqual(
+                len(
+                    correlation_service.search_wifi_events(
+                        event_type="ap_down", minutes=60, limit=10
+                    )["matched_events"]
+                ),
+                5,
+            )
+
+            slowdown = correlation_service.explain_network_slowdown_context(60)
+            self.assertEqual(
+                slowdown["dominant_issue_categories"],
+                [{"event_type": "ap_down", "count": 1}],
+            )
+        finally:
+            correlation_service.repository.close()
+
+    def test_ap_down_correlation_separates_aps_and_incidents(self) -> None:
+        db_path = Path(self.temp_dir.name) / "ap-down-separation.db"
+        correlation_service = WiFiDiagnosticsService(
+            SQLiteRepository(db_path),
+            AppConfig(db_path=db_path),
+        )
+        correlation_service.repository.initialize()
+        try:
+            now = utc_now()
+            for ap_name, offset_seconds in (
+                ("AP-One", 0),
+                ("AP-Two", 1),
+                ("AP-One", 11),
+            ):
+                correlation_service.repository.insert_normalized_event(
+                    NormalizedEvent(
+                        ts=now - timedelta(seconds=20) + timedelta(seconds=offset_seconds),
+                        vendor="cisco",
+                        device_id=ap_name,
+                        ap_name=ap_name,
+                        ap_mac=None,
+                        client_mac=None,
+                        client_ip=None,
+                        ssid=None,
+                        band=None,
+                        radio="Dot11Radio1",
+                        channel=None,
+                        event_type="ap_down",
+                        severity="warning",
+                        reason_code="radio_state:down",
+                        message=f"{ap_name} down",
+                        raw_event_id=None,
+                        parser_version="test",
+                    )
+                )
+
+            health = correlation_service.get_wifi_health(60)
+            self.assertEqual(health["ap_down_event_count"], 3)
+            self.assertEqual(health["ap_down_count"], 3)
+            self.assertEqual(health["wifi_health_score"], 34)
+        finally:
+            correlation_service.repository.close()
 
     def test_compare_windows_returns_delta(self) -> None:
         result = self.service.compare_wifi_windows(60)
         self.assertIn("current", result)
         self.assertIn("previous", result)
         self.assertIn("delta", result)
+        self.assertIn("ap_down_event_change", result["delta"])
         self.assertEqual(result["current"]["total_events"], self.service.get_wifi_health(60)["total_events"])
 
     def test_network_slowdown_context_is_fact_centered(self) -> None:
