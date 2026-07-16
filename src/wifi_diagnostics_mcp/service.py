@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import logging
 from pathlib import Path
+import threading
 from typing import Any
 
 from .analytics import WiFiAnalytics
@@ -16,6 +17,40 @@ from .vendor_detection import VendorDetector
 
 
 logger = logging.getLogger(__name__)
+
+
+class _RecentSyslogDeduplicator:
+    _PRUNE_THRESHOLD = 4096
+
+    def __init__(self, window_seconds: float) -> None:
+        if window_seconds < 0:
+            raise ValueError("SYSLOG_DUPLICATE_WINDOW_SECONDS must be non-negative")
+        self.window_seconds = window_seconds
+        self._accepted_at: dict[tuple[str, str], datetime] = {}
+        self._lock = threading.Lock()
+
+    def is_duplicate(self, record: RawSyslogRecord) -> bool:
+        if self.window_seconds == 0:
+            return False
+        key = (record.sender_ip, record.raw_message)
+        with self._lock:
+            previous = self._accepted_at.get(key)
+            if previous is not None:
+                elapsed = abs((record.received_at - previous).total_seconds())
+                if elapsed <= self.window_seconds:
+                    return True
+            self._accepted_at[key] = record.received_at
+            if len(self._accepted_at) > self._PRUNE_THRESHOLD:
+                self._prune(record.received_at)
+        return False
+
+    def _prune(self, anchor: datetime) -> None:
+        cutoff = anchor - timedelta(seconds=self.window_seconds)
+        self._accepted_at = {
+            key: accepted_at
+            for key, accepted_at in self._accepted_at.items()
+            if accepted_at >= cutoff
+        }
 
 
 class WiFiDiagnosticsService:
@@ -30,6 +65,9 @@ class WiFiDiagnosticsService:
             Vendor.NETGEAR.value: NetgearParser(parser_tzinfo, parser_tzinfo_by_sender),
             Vendor.UNKNOWN.value: GenericParser(parser_tzinfo, parser_tzinfo_by_sender),
         }
+        self._syslog_deduplicator = _RecentSyslogDeduplicator(
+            config.syslog_duplicate_window_seconds
+        )
         self.analytics = WiFiAnalytics(repository, config)
 
     def ingest_syslog(
@@ -53,6 +91,28 @@ class WiFiDiagnosticsService:
         )
         raw_id = self.repository.insert_raw_syslog(record)
         record.id = raw_id
+
+        if self._syslog_deduplicator.is_duplicate(record):
+            self.repository.update_raw_syslog_parse(
+                raw_id,
+                ParseStatus.DUPLICATE.value,
+                vendor,
+                None,
+            )
+            self._archive_raw_syslog(
+                record=record,
+                parse_status=ParseStatus.DUPLICATE.value,
+                parse_error=None,
+                vendor=vendor,
+            )
+            return {
+                "raw_event_id": raw_id,
+                "normalized_event_id": None,
+                "vendor_detected": vendor,
+                "parse_status": ParseStatus.DUPLICATE.value,
+                "event_type": None,
+                "parse_error": None,
+            }
 
         parser = self.parsers.get(vendor, self.parsers[Vendor.UNKNOWN.value])
         try:
@@ -106,6 +166,7 @@ class WiFiDiagnosticsService:
 
         total_lines = 0
         parsed_lines = 0
+        duplicate_lines = 0
         failed_lines = 0
         detected_vendors: list[str] = []
         for line in path.read_text(encoding="utf-8").splitlines():
@@ -115,7 +176,9 @@ class WiFiDiagnosticsService:
             total_lines += 1
             result = self.ingest_syslog(stripped, sender_ip="127.0.0.1", vendor_override=vendor)
             detected_vendors.append(result["vendor_detected"])
-            if result["parse_status"] in {ParseStatus.PARSED.value, ParseStatus.UNKNOWN_EVENT.value}:
+            if result["parse_status"] == ParseStatus.DUPLICATE.value:
+                duplicate_lines += 1
+            elif result["parse_status"] in {ParseStatus.PARSED.value, ParseStatus.UNKNOWN_EVENT.value}:
                 parsed_lines += 1
             else:
                 failed_lines += 1
@@ -123,6 +186,7 @@ class WiFiDiagnosticsService:
         return {
             "total_lines": total_lines,
             "parsed_lines": parsed_lines,
+            "duplicate_lines": duplicate_lines,
             "failed_lines": failed_lines,
             "vendor_detected": Counter(detected_vendors).most_common(1)[0][0] if detected_vendors else vendor or "unknown",
             "sample_normalized_events": self.analytics.search_wifi_events(
@@ -141,11 +205,23 @@ class WiFiDiagnosticsService:
         corrected_timestamps = 0
         parsed_rows = 0
         unknown_rows = 0
+        duplicate_rows = 0
         failed_rows = 0
+        deduplicator = _RecentSyslogDeduplicator(self.config.syslog_duplicate_window_seconds)
 
         for record in raw_records:
-            result = self._reprocess_raw_record(record)
             reparsed_rows += 1
+            if deduplicator.is_duplicate(record):
+                assert record.id is not None
+                self.repository.update_raw_syslog_parse(
+                    record.id,
+                    ParseStatus.DUPLICATE.value,
+                    record.vendor_guess,
+                    None,
+                )
+                duplicate_rows += 1
+                continue
+            result = self._reprocess_raw_record(record)
             if result["normalized_event_id"] is not None:
                 previous_ts = previous_timestamps.get(record.id or -1)
                 current_ts = result["normalized_event_ts"]
@@ -163,6 +239,7 @@ class WiFiDiagnosticsService:
             "reparsed_rows": reparsed_rows,
             "parsed_rows": parsed_rows,
             "unknown_rows": unknown_rows,
+            "duplicate_rows": duplicate_rows,
             "failed_rows": failed_rows,
             "corrected_timestamps": corrected_timestamps,
         }

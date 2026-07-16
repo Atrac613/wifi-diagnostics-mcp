@@ -37,6 +37,7 @@ class AppConfig:
     syslog_tcp_port: int = 5515
     syslog_timestamp_timezone: str = "UTC"
     syslog_timestamp_timezone_by_sender: dict[str, str] = field(default_factory=dict)
+    syslog_duplicate_window_seconds: float = 0.0
     db_path: Path = Path("wifi_diagnostics.db")
     raw_syslog_archive_path: Path | None = None
     sample_log_roots: tuple[Path, ...] = field(default_factory=lambda: DEFAULT_SAMPLE_LOG_ROOTS)
@@ -67,6 +68,9 @@ class AppConfig:
             syslog_timestamp_timezone=os.getenv("SYSLOG_TIMESTAMP_TIMEZONE", "UTC"),
             syslog_timestamp_timezone_by_sender=_string_mapping_env(
                 "SYSLOG_TIMESTAMP_TIMEZONE_BY_SENDER"
+            ),
+            syslog_duplicate_window_seconds=float(
+                os.getenv("SYSLOG_DUPLICATE_WINDOW_SECONDS", "0")
             ),
             db_path=Path(os.getenv("DB_PATH", "wifi_diagnostics.db")),
             raw_syslog_archive_path=_optional_path_env("RAW_SYSLOG_ARCHIVE_PATH"),

@@ -299,6 +299,7 @@ Environment variables:
 - `SYSLOG_TCP_PORT`
 - `SYSLOG_TIMESTAMP_TIMEZONE`
 - `SYSLOG_TIMESTAMP_TIMEZONE_BY_SENDER`
+- `SYSLOG_DUPLICATE_WINDOW_SECONDS`
 - `DB_PATH`
 - `RAW_SYSLOG_ARCHIVE_PATH`
 - `SAMPLE_LOG_ROOTS`
@@ -320,6 +321,7 @@ export SYSLOG_UDP_PORT=5514
 export SYSLOG_TCP_PORT=5515
 export SYSLOG_TIMESTAMP_TIMEZONE=Asia/Tokyo
 export SYSLOG_TIMESTAMP_TIMEZONE_BY_SENDER='{"192.168.100.203":"UTC"}'
+export SYSLOG_DUPLICATE_WINDOW_SECONDS=1.0
 export DB_PATH=./wifi_diagnostics.db
 export RAW_SYSLOG_ARCHIVE_PATH=./raw_syslog.jsonl
 export SAMPLE_LOG_ROOTS=./tests/fixtures
@@ -427,6 +429,13 @@ When devices use different local clocks, set
 sender IP addresses and whose values are IANA timezone names. A sender-specific
 value overrides `SYSLOG_TIMESTAMP_TIMEZONE`; all other senders keep using the
 default.
+
+`SYSLOG_DUPLICATE_WINDOW_SECONDS` suppresses duplicate normalization when the
+same sender delivers the exact same raw message again within the configured
+window. Every copy remains in `raw_syslog`; suppressed copies use
+`parse_status=duplicate` and do not create another `normalized_events` row.
+The default is `0` (disabled); set a positive value only for senders known to
+duplicate complete syslog messages.
 
 When you change either timestamp timezone setting for an existing deployment,
 already saved `normalized_events` will still keep the old interpretation. To

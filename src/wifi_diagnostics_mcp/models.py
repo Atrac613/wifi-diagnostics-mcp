@@ -34,6 +34,7 @@ class ParseStatus(str, Enum):
     RECEIVED = "received"
     PARSED = "parsed"
     UNKNOWN_EVENT = "unknown_event"
+    DUPLICATE = "duplicate"
     FAILED = "failed"
 
 
