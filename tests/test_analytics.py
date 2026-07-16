@@ -232,13 +232,136 @@ class AnalyticsTests(unittest.TestCase):
         finally:
             correlation_service.repository.close()
 
+    def test_ap_outage_disconnects_remain_visible_without_extra_penalties(self) -> None:
+        db_path = Path(self.temp_dir.name) / "ap-outage-disconnects.db"
+        correlation_service = WiFiDiagnosticsService(
+            SQLiteRepository(db_path),
+            AppConfig(db_path=db_path),
+        )
+        correlation_service.repository.initialize()
+        try:
+            now = utc_now()
+            ap_down_at = now - timedelta(seconds=10)
+            correlation_service.repository.insert_normalized_event(
+                NormalizedEvent(
+                    ts=ap_down_at,
+                    vendor="cisco",
+                    device_id="AP:00f6.6353.1418",
+                    ap_name="AP-Outage",
+                    ap_mac="00:f6:63:53:14:18",
+                    client_mac=None,
+                    client_ip=None,
+                    ssid=None,
+                    band="2.4GHz",
+                    radio="Dot11Radio0",
+                    channel=None,
+                    event_type="ap_down",
+                    severity="warning",
+                    reason_code="radio_reset:10",
+                    message="Expected radio reset",
+                    raw_event_id=None,
+                    parser_version="test",
+                )
+            )
+            outage_disconnects = (
+                ("client_deauthenticated", "aa:bb:cc:dd:ee:01"),
+                ("client_deauthenticated", "aa:bb:cc:dd:ee:02"),
+                ("client_deauthenticated", "aa:bb:cc:dd:ee:03"),
+                ("client_disassociated", "aa:bb:cc:dd:ee:04"),
+                ("client_disassociated", "aa:bb:cc:dd:ee:05"),
+            )
+            for event_type, client_mac in outage_disconnects:
+                correlation_service.repository.insert_normalized_event(
+                    NormalizedEvent(
+                        ts=ap_down_at - timedelta(seconds=1),
+                        vendor="cisco",
+                        device_id="AP:00f6.6353.1418",
+                        ap_name="AP-Outage",
+                        ap_mac="00:f6:63:53:14:18",
+                        client_mac=client_mac,
+                        client_ip=None,
+                        ssid=None,
+                        band="2.4GHz",
+                        radio="Dot11Radio0",
+                        channel=None,
+                        event_type=event_type,
+                        severity="warning",
+                        reason_code="deauthenticating_station",
+                        message=f"Outage disconnect {client_mac}",
+                        raw_event_id=None,
+                        parser_version="test",
+                    )
+                )
+            correlation_service.repository.insert_normalized_event(
+                NormalizedEvent(
+                    ts=ap_down_at - timedelta(seconds=20),
+                    vendor="cisco",
+                    device_id="AP:00f6.6353.1418",
+                    ap_name="AP-Outage",
+                    ap_mac="00:f6:63:53:14:18",
+                    client_mac="aa:bb:cc:dd:ee:06",
+                    client_ip=None,
+                    ssid=None,
+                    band="2.4GHz",
+                    radio="Dot11Radio0",
+                    channel=None,
+                    event_type="client_deauthenticated",
+                    severity="warning",
+                    reason_code="client_left",
+                    message="Independent client disconnect",
+                    raw_event_id=None,
+                    parser_version="test",
+                )
+            )
+
+            health = correlation_service.get_wifi_health(60)
+            self.assertEqual(health["total_events"], 7)
+            self.assertEqual(health["ap_down_count"], 1)
+            self.assertEqual(health["disassociation_event_count"], 2)
+            self.assertEqual(health["disassociation_count"], 0)
+            self.assertEqual(health["deauthentication_event_count"], 4)
+            self.assertEqual(health["deauthentication_count"], 1)
+            self.assertEqual(
+                health["ap_outage_related_disconnect_event_count"], 5
+            )
+            self.assertEqual(health["wifi_health_score"], 73)
+            self.assertEqual(
+                health["top_unstable_clients"],
+                [
+                    {
+                        "client_mac": "aa:bb:cc:dd:ee:06",
+                        "events": 1,
+                        "score": 5,
+                        "dominant_event_type": "client_deauthenticated",
+                    }
+                ],
+            )
+
+            self.assertEqual(
+                correlation_service.get_disconnect_reasons(60)["total"], 6
+            )
+            ap_status = correlation_service.get_ap_status("AP-Outage", 60)
+            self.assertEqual(
+                ap_status["event_counts_by_type"]["client_deauthenticated"], 4
+            )
+            self.assertEqual(
+                ap_status["event_counts_by_type"]["client_disassociated"], 2
+            )
+        finally:
+            correlation_service.repository.close()
+
     def test_compare_windows_returns_delta(self) -> None:
         result = self.service.compare_wifi_windows(60)
         self.assertIn("current", result)
         self.assertIn("previous", result)
         self.assertIn("delta", result)
         self.assertIn("auth_failure_event_change", result["delta"])
+        self.assertIn("disassociation_event_change", result["delta"])
+        self.assertIn("deauthentication_event_change", result["delta"])
         self.assertIn("ap_down_event_change", result["delta"])
+        self.assertIn(
+            "ap_outage_related_disconnect_event_change", result["delta"]
+        )
         self.assertEqual(result["current"]["total_events"], self.service.get_wifi_health(60)["total_events"])
 
     def test_network_slowdown_context_is_fact_centered(self) -> None:

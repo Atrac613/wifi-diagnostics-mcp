@@ -41,11 +41,19 @@ class WiFiAnalytics:
             "auth_failure_event_change": current["auth_failure_event_count"]
             - previous["auth_failure_event_count"],
             "disassociation_change": current["disassociation_count"] - previous["disassociation_count"],
+            "disassociation_event_change": current["disassociation_event_count"]
+            - previous["disassociation_event_count"],
             "deauthentication_change": current["deauthentication_count"] - previous["deauthentication_count"],
+            "deauthentication_event_change": current["deauthentication_event_count"]
+            - previous["deauthentication_event_count"],
             "roam_failure_change": current["roam_failure_count"] - previous["roam_failure_count"],
             "ap_down_change": current["ap_down_count"] - previous["ap_down_count"],
             "ap_down_event_change": current["ap_down_event_count"]
             - previous["ap_down_event_count"],
+            "ap_outage_related_disconnect_event_change": current[
+                "ap_outage_related_disconnect_event_count"
+            ]
+            - previous["ap_outage_related_disconnect_event_count"],
             "poor_rssi_change": current["poor_rssi_count"] - previous["poor_rssi_count"],
             "wifi_health_score_change": current["wifi_health_score"] - previous["wifi_health_score"],
         }
@@ -279,6 +287,12 @@ class WiFiAnalytics:
         correlated_issue_events = self._correlate_health_incidents(issue_events)
         counts = self._health_score_counts(correlated_issue_events)
         issue_counts = Counter(event.event_type for event in issue_events)
+        raw_disconnect_count = issue_counts.get(
+            EventType.CLIENT_DISASSOCIATED.value, 0
+        ) + issue_counts.get(EventType.CLIENT_DEAUTHENTICATED.value, 0)
+        correlated_disconnect_count = counts.get(
+            EventType.CLIENT_DISASSOCIATED.value, 0
+        ) + counts.get(EventType.CLIENT_DEAUTHENTICATED.value, 0)
         top_noisy_aps = self._rank_entities(correlated_issue_events, "ap_name", 5)
         top_unstable_clients = self._rank_entities(correlated_issue_events, "client_mac", 5)
         score = self._wifi_health_score(counts, len(events))
@@ -290,10 +304,19 @@ class WiFiAnalytics:
                 EventType.AUTH_FAILURE.value, 0
             ),
             "disassociation_count": counts.get(EventType.CLIENT_DISASSOCIATED.value, 0),
+            "disassociation_event_count": issue_counts.get(
+                EventType.CLIENT_DISASSOCIATED.value, 0
+            ),
             "deauthentication_count": counts.get(EventType.CLIENT_DEAUTHENTICATED.value, 0),
+            "deauthentication_event_count": issue_counts.get(
+                EventType.CLIENT_DEAUTHENTICATED.value, 0
+            ),
             "roam_failure_count": counts.get(EventType.ROAM_FAILURE.value, 0),
             "ap_down_count": counts.get(EventType.AP_DOWN.value, 0),
             "ap_down_event_count": issue_counts.get(EventType.AP_DOWN.value, 0),
+            "ap_outage_related_disconnect_event_count": max(
+                0, raw_disconnect_count - correlated_disconnect_count
+            ),
             "poor_rssi_count": counts.get(EventType.POOR_RSSI.value, 0),
             "channel_interference_count": counts.get(EventType.CHANNEL_INTERFERENCE.value, 0),
             "top_noisy_aps": top_noisy_aps,
@@ -395,6 +418,7 @@ class WiFiAnalytics:
     def _correlate_health_incidents(
         self, events: Iterable[NormalizedEvent]
     ) -> list[NormalizedEvent]:
+        events = self._exclude_ap_outage_related_disconnects(events)
         correlated_events = self._correlate_event_incidents(
             events,
             event_type=EventType.AP_DOWN.value,
@@ -415,6 +439,43 @@ class WiFiAnalytics:
             ),
             identity_getter=self._auth_incident_identity,
         )
+
+    def _exclude_ap_outage_related_disconnects(
+        self, events: Iterable[NormalizedEvent]
+    ) -> list[NormalizedEvent]:
+        visible_events = list(events)
+        window_seconds = float(
+            self.config.health_score_thresholds.get(
+                "ap_outage_disconnect_window_seconds", 10
+            )
+        )
+        if window_seconds <= 0:
+            return visible_events
+
+        ap_down_timestamps: dict[str, list[datetime]] = defaultdict(list)
+        for event in visible_events:
+            if event.event_type != EventType.AP_DOWN.value:
+                continue
+            identity = self._ap_incident_identity(event)
+            if identity:
+                ap_down_timestamps[identity].append(event.ts)
+
+        disconnect_types = {
+            EventType.CLIENT_DISASSOCIATED.value,
+            EventType.CLIENT_DEAUTHENTICATED.value,
+        }
+        correlated_events: list[NormalizedEvent] = []
+        for event in visible_events:
+            if event.event_type not in disconnect_types:
+                correlated_events.append(event)
+                continue
+            identity = self._ap_incident_identity(event)
+            if identity is None or not any(
+                abs((event.ts - timestamp).total_seconds()) <= window_seconds
+                for timestamp in ap_down_timestamps.get(identity, ())
+            ):
+                correlated_events.append(event)
+        return correlated_events
 
     @staticmethod
     def _correlate_event_incidents(

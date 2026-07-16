@@ -481,6 +481,11 @@ Important nuance:
   counted as one connection-failure incident; `auth_failure_event_count` keeps
   the uncorrelated failure count, and authentication summaries, AP drilldowns,
   and event search still expose every failure
+- client disassociation or deauthentication events for the same AP within
+  `ap_outage_disconnect_window_seconds` of an `ap_down` event (10 seconds by
+  default) remain visible but do not add separate health penalties; the
+  `*_event_count` fields keep raw disconnect counts and
+  `ap_outage_related_disconnect_event_count` reports the correlated subset
 - `search_wifi_events` returns normalized fields by default and only includes
   `raw_message` when `include_raw=true` is requested
 
